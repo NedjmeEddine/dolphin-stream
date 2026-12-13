@@ -9,8 +9,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const webDir = path.resolve(__dirname);
 export const rootDir = path.resolve(__dirname, '..');
 
-const CHROME_PATH = process.env.PLAYWRIGHT_CHROME_PATH ||
-    path.join(process.env.HOME, '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome');
+const CHROME_PATH = [
+    process.env.PLAYWRIGHT_CHROME_PATH,
+    path.join(process.env.HOME || '', '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome'),
+    '/usr/bin/chromium',
+    '/usr/bin/google-chrome-stable'
+].find(p => p && fs.existsSync(p));
 
 const MIME_TYPES = {
     '.html': 'text/html',

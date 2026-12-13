@@ -118,12 +118,83 @@ async function boot(gameId, manifestUrl) {
                     } catch (err) {}
                 };
 
+                const wrapOpfsHandle = (rawHandle) => {
+                    if (!rawHandle) return null;
+                    let handle = rawHandle;
+                    let disabled = false;
+                    const disableOpfs = () => {
+                        if (disabled) return;
+                        disabled = true;
+                        if (core) {
+                            core.opfsEnabled = false;
+                            core.opfsHandle = null;
+                            core.blocksWrittenSinceFlush = 0;
+                        }
+                        if (handle) {
+                            try { handle.close(); } catch (_) {}
+                            handle = null;
+                        }
+                        console.warn('[worker_b] OPFS quota exceeded; switching to stream-only mode');
+                        self.postMessage({
+                            type: 'STATUS',
+                            phase: 'running',
+                            opfsMode: 'stream-only',
+                            effectivePoolMB: geom.effectivePoolMB
+                        });
+                    };
+                    const isQuotaErr = (err) => Boolean(err && (err.name === 'QuotaExceededError' || err.code === 22));
+                    return {
+                        read(buf, opts) {
+                            if (disabled || !handle) return 0;
+                            return handle.read(buf, opts);
+                        },
+                        write(buf, opts) {
+                            if (disabled || !handle) return 0;
+                            try {
+                                return handle.write(buf, opts);
+                            } catch (err) {
+                                if (isQuotaErr(err)) {
+                                    disableOpfs();
+                                    return 0;
+                                }
+                                throw err;
+                            }
+                        },
+                        flush() {
+                            if (disabled || !handle || !handle.flush) return;
+                            try {
+                                return handle.flush();
+                            } catch (err) {
+                                if (isQuotaErr(err)) {
+                                    disableOpfs();
+                                    return;
+                                }
+                                throw err;
+                            }
+                        },
+                        truncate(sz) {
+                            if (disabled || !handle || !handle.truncate) return;
+                            return handle.truncate(sz);
+                        },
+                        getSize() {
+                            if (disabled || !handle || !handle.getSize) return 0;
+                            return handle.getSize();
+                        },
+                        close() {
+                            if (!handle) return;
+                            try { handle.close(); } catch (_) {}
+                            handle = null;
+                            disabled = true;
+                        }
+                    };
+                };
+
                 core = new WorkerBCore({
                     wasmMemory,
                     arenaOffset,
                     manifest,
                     neighbors,
-                    opfsHandle,
+                    opfsHandle: wrapOpfsHandle(opfsHandle),
                     initialSaves,
                     onSaveWrite,
                     fetchFn: (reqUrl, reqOpts) => {

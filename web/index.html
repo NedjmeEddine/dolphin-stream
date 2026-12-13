@@ -934,7 +934,7 @@
                     <span style="color: #64748b; font-size: 0.75rem; margin-left: 12px; background: rgba(255,255,255,0.06); padding: 2px 8px; border-radius: 4px;">Controls: Space / X = A &bull; Z = B &bull; Enter = Start &bull; WASD = Stick</span>
                 </div>
                 <div style="display: flex; gap: 8px; align-items: center;">
-                    <button id="btn-renderer" class="ui-btn ui-btn-secondary" title="Toggle Graphics Backend">GPU: 2D Canvas (60 FPS)</button>
+                    <button id="btn-renderer" class="ui-btn ui-btn-secondary" title="Active Graphics Presenter">GPU: WebGL2 Blit (Dual-Core)</button>
                     <button id="btn-aspect-ratio" class="ui-btn ui-btn-secondary" title="Toggle Aspect Ratio (4:3 / 16:9)">4:3</button>
                     <button id="btn-toggle-hud" class="ui-btn ui-btn-secondary">Toggle Memory HUD</button>
                     <button id="btn-return-menu" class="ui-btn ui-btn-secondary">Wii Menu</button>
@@ -966,15 +966,9 @@
         const clockDate = document.getElementById('clock-date');
         const clockAmPm = document.querySelector('.clock-ampm');
 
-        let currentRenderer = localStorage.getItem('dolphin_renderer') || 'software';
+        let activeBackend = 'Dual-Core WebGL2 Blit';
         if (btnRenderer) {
-            btnRenderer.textContent = currentRenderer === 'webgpu' ? 'GPU: WebGPU (Experimental)' : 'GPU: 2D Canvas (60 FPS)';
-            btnRenderer.addEventListener('click', () => {
-                currentRenderer = currentRenderer === 'software' ? 'webgpu' : 'software';
-                btnRenderer.textContent = currentRenderer === 'webgpu' ? 'GPU: WebGPU (Experimental)' : 'GPU: 2D Canvas (60 FPS)';
-                localStorage.setItem('dolphin_renderer', currentRenderer);
-                soundEngine.playSelect();
-            });
+            btnRenderer.textContent = 'GPU: WebGL2 Blit (Dual-Core)';
         }
 
         // Banner Modal Elements
@@ -1406,8 +1400,12 @@
             workerA.onmessage = (e) => {
                 const { type, ok, title: emuTitle, status: emuStatus, width, height, buffer, pcm, frames, rate, backend } = e.data || {};
                 if (type === 'EMU_BOOTED') {
+                    if (backend) {
+                        activeBackend = backend;
+                        if (btnRenderer) btnRenderer.textContent = `GPU: ${backend}`;
+                    }
                     if (badgeIso) {
-                        badgeIso.textContent = ok ? `Running (${backend || '2D'})` : `Boot Failed: ${emuStatus || 'error'}`;
+                        badgeIso.textContent = ok ? `Running (${backend || 'Dual-Core'})` : `Boot Failed: ${emuStatus || 'error'}`;
                         badgeIso.className = ok ? "badge ok" : "badge warn";
                     }
                     if (emuGameLabel && (emuTitle || gameTitle)) {
@@ -1455,7 +1453,6 @@
                 }
             };
 
-            const useGpu = currentRenderer === 'webgpu';
             let offscreen = null;
             if (emuCanvas && typeof emuCanvas.transferControlToOffscreen === 'function') {
                 try {
@@ -1466,9 +1463,9 @@
             }
 
             if (offscreen) {
-                workerA.postMessage({ type: 'PORT', port: channel.port1, gameId, platform, useWebGpu: useGpu, canvas: offscreen }, [channel.port1, offscreen]);
+                workerA.postMessage({ type: 'PORT', port: channel.port1, gameId, platform, canvas: offscreen }, [channel.port1, offscreen]);
             } else {
-                workerA.postMessage({ type: 'PORT', port: channel.port1, gameId, platform, useWebGpu: useGpu }, [channel.port1]);
+                workerA.postMessage({ type: 'PORT', port: channel.port1, gameId, platform }, [channel.port1]);
             }
             workerB.postMessage({ type: 'PORT', port: channel.port2, gameId }, [channel.port2]);
             gamepadRafId = requestAnimationFrame(pollGameplayGamepad);
@@ -1480,8 +1477,8 @@
                     if (hud && showHud) {
                         hud.render(latestHudSnapshot, {
                             storageMode: opfsMode,
-                            gpuStatus: currentRenderer === 'webgpu' ? 'Direct WebGPU' : 'Dual-Core Rasterizer',
-                            vramLabel: currentRenderer === 'webgpu' ? 'Direct WebGPU VRAM' : `Unified Slab (${activePoolMb} MB)`
+                            gpuStatus: activeBackend,
+                            vramLabel: `Unified Slab (${activePoolMb} MB)`
                         });
                     }
                 } else if (type === 'STATUS') {
@@ -1551,8 +1548,8 @@
             } else if (showHud && latestHudSnapshot && hud) {
                 hud.render(latestHudSnapshot, {
                     storageMode: opfsMode,
-                    gpuStatus: currentRenderer === 'webgpu' ? 'Direct WebGPU' : 'Dual-Core Rasterizer',
-                    vramLabel: currentRenderer === 'webgpu' ? 'Direct WebGPU VRAM' : `Unified Slab (${activePoolMb} MB)`
+                    gpuStatus: activeBackend,
+                    vramLabel: `Unified Slab (${activePoolMb} MB)`
                 });
             }
         });

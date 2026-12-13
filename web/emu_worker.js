@@ -1,12 +1,14 @@
 import createVfsModule from './vfs.js';
 import createDolphinCore from './cores/dolphin/dolphin-core-upstream.js';
+import { loadJitCache, attachJitCache } from './jit_cache.mjs';
+import { createFramePresenter, createHostPumpScheduler } from './fast_presenter.mjs';
 
 const SCRATCH_CAP = 4 * 1024 * 1024; // 4 MiB reusable read buffer
 let portB = null;
-let useWebGpu = false;
 let offscreenCanvas = null;
-let ctx2d = null;
-let gpuDevice = null;
+let framePresenter = null;
+let jitCacheHandle = null;
+let pumpScheduler = null;
 let currentGameId = '';
 let discPlatform = '';
 let vfsModule = null;
@@ -25,15 +27,6 @@ let totalDiscBytesRead = 0;
 let lastReadEndTimestamp = 0;
 let lastMetricsReportTime = 0;
 
-const loopChannel = new MessageChannel();
-loopChannel.port1.onmessage = () => {
-    if (isRunning) pumpEmuLoop();
-};
-
-function scheduleNextPump() {
-    if (isRunning) loopChannel.port2.postMessage(0);
-}
-
 function cPath(mod, str) {
     const bytes = new TextEncoder().encode(str + '\0');
     const ptr = mod._malloc(bytes.length);
@@ -49,7 +42,6 @@ self.onmessage = async (e) => {
         portB = msg.port;
         currentGameId = msg.gameId || '';
         discPlatform = msg.platform || '';
-        useWebGpu = Boolean(msg.useWebGpu);
         offscreenCanvas = msg.canvas || null;
         setupPortB();
         return;
@@ -76,6 +68,18 @@ self.onmessage = async (e) => {
 
     if (type === 'STOP') {
         isRunning = false;
+        if (pumpScheduler) {
+            pumpScheduler.stop();
+            pumpScheduler = null;
+        }
+        if (jitCacheHandle) {
+            jitCacheHandle.destroy();
+            jitCacheHandle = null;
+        }
+        if (framePresenter) {
+            framePresenter.destroy();
+            framePresenter = null;
+        }
         if (dolphinCore) dolphinCore._StopCore();
         self.postMessage({ type: 'STOPPED' });
         return;
@@ -137,55 +141,19 @@ function setupPortB() {
                 });
                 arenaReady = true;
 
-                // Initialize WebGPU if requested and supported; fall back cleanly to 2D OffscreenCanvas
-                if (useWebGpu && typeof navigator !== 'undefined' && navigator.gpu) {
-                    try {
-                        const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-                        if (adapter) {
-                            const requiredFeatures = [];
-                            if (adapter.features && adapter.features.has('dual-source-blending')) {
-                                requiredFeatures.push('dual-source-blending');
-                            }
-                            const dev = await adapter.requestDevice({ requiredFeatures });
-                            if (dev) {
-                                gpuDevice = dev;
-                                gpuDevice.addEventListener('uncapturederror', (ev) => {
-                                    console.error('[WebGPU Error]', ev.error?.message || ev.error);
-                                });
-                                gpuDevice.lost.then((info) => {
-                                    console.warn('[WebGPU Device Lost]', info.message, info.reason);
-                                });
-                                if (offscreenCanvas) {
-                                    const gpuCtx = offscreenCanvas.getContext('webgpu');
-                                    if (gpuCtx) {
-                                        const format = navigator.gpu.getPreferredCanvasFormat();
-                                        gpuCtx.configure({ device: gpuDevice, format, alphaMode: 'opaque' });
-                                    }
-                                }
-                            }
-                        }
-                    } catch (gpuErr) {
-                        console.warn('[emu_worker] WebGPU request failed, falling back to Software:', gpuErr);
-                        gpuDevice = null;
-                    }
-                }
-                if (!gpuDevice && offscreenCanvas) {
-                    try {
-                        ctx2d = offscreenCanvas.getContext('2d');
-                    } catch (err) {
-                        console.warn('[emu_worker] offscreen 2d context failed, falling back to postMessage:', err);
-                        ctx2d = null;
-                    }
-                }
+                // Start persistent JIT cache hydration in parallel with WASM instantiation
+                const jitCachePromise = loadJitCache(currentGameId);
+                framePresenter = createFramePresenter(offscreenCanvas);
 
                 // Initialize Dolphin Core
                 dolphinCore = await createDolphinCore({
                     locateFile: (p) => `./cores/dolphin/${p}`,
-                    canvas: (gpuDevice && offscreenCanvas) ? offscreenCanvas : undefined,
-                    preinitializedWebGPUDevice: gpuDevice || undefined,
                     print: (text) => console.log('[Dolphin]', text),
                     printErr: (text) => console.warn('[Dolphin Err]', text)
                 });
+
+                const jitCacheMap = await jitCachePromise;
+                jitCacheHandle = attachJitCache(dolphinCore, jitCacheMap, currentGameId);
 
                 // Register virtual disc device in Dolphin Emscripten FS
                 dolphinCore.FS.mkdir('/vfs');
@@ -261,11 +229,9 @@ function setupPortB() {
                     }
                 });
 
-                // In WebGPU mode, keep single-threaded (0) to preserve swapchain thread affinity;
-                // in Software mode, run dual-core (1) so the CPU and rasterizer run in parallel pthreads.
-                dolphinCore._SetCpuThread(gpuDevice ? 0 : 1);
-                const backendName = gpuDevice ? 'WebGPU-Real' : 'Software Renderer';
-                const backendPtr = cPath(dolphinCore, backendName);
+                // Run Dual-Core (1) Software Rasterizer so PowerPC CPU and rasterizer run in parallel pthreads
+                dolphinCore._SetCpuThread(1);
+                const backendPtr = cPath(dolphinCore, 'Software Renderer');
                 dolphinCore._SetVideoBackend(backendPtr);
                 dolphinCore._free(backendPtr);
 
@@ -284,7 +250,7 @@ function setupPortB() {
                 }
                 if (dolphinCore._SetCpuOverclock) dolphinCore._SetCpuOverclock(isGameCube ? 1.0 : 0.75);
                 if (dolphinCore._SetEmulationSpeed) dolphinCore._SetEmulationSpeed(1.0);
-                if (!gpuDevice && dolphinCore._SetFastSoftwareRaster) dolphinCore._SetFastSoftwareRaster(3);
+                if (dolphinCore._SetFastSoftwareRaster) dolphinCore._SetFastSoftwareRaster(3);
                 if (dolphinCore._SetXfbFastPaths) dolphinCore._SetXfbFastPaths(3);
                 if (dolphinCore._SetSoftwareTevHotCaseMode) dolphinCore._SetSoftwareTevHotCaseMode(1);
 
@@ -296,7 +262,10 @@ function setupPortB() {
 
                 const coreTitle = dolphinCore.UTF8ToString(dolphinCore._GetCoreTitle());
                 const coreStatus = dolphinCore.UTF8ToString(dolphinCore._GetCoreStatus());
-                console.log(`[emu_worker] Boot result: rc=${bootRc} title="${coreTitle}" status="${coreStatus}"`);
+                const backendLabel = framePresenter
+                    ? (framePresenter.mode === 'webgl2' ? 'Dual-Core WebGL2' : 'Dual-Core 2D')
+                    : 'Dual-Core Software';
+                console.log(`[emu_worker] Boot result: rc=${bootRc} title="${coreTitle}" status="${coreStatus}" backend="${backendLabel}" jitCache=${jitCacheMap.size}`);
 
                 self.postMessage({
                     type: 'EMU_BOOTED',
@@ -304,12 +273,17 @@ function setupPortB() {
                     title: coreTitle,
                     status: coreStatus,
                     discSize,
-                    backend: gpuDevice ? 'WebGPU' : 'Dual-Core Software'
+                    backend: backendLabel
                 });
 
                 if (bootRc === 1) {
                     isRunning = true;
-                    scheduleNextPump();
+                    pumpScheduler = createHostPumpScheduler({
+                        isDualCore: true,
+                        onTick: pumpEmuLoop,
+                        intervalMs: 4
+                    });
+                    pumpScheduler.start();
                 }
             } catch (err) {
                 console.error('[emu_worker] Initialization failed:', err);
@@ -341,15 +315,10 @@ function pumpEmuLoop() {
                 const ptr = dolphinCore._FrameBuffer ? dolphinCore._FrameBuffer() : 0;
 
                 if (w > 0 && h > 0 && ptr) {
-                    if (ctx2d) {
-                        if (offscreenCanvas.width !== w || offscreenCanvas.height !== h) {
-                            offscreenCanvas.width = w;
-                            offscreenCanvas.height = h;
+                    if (framePresenter) {
+                        if (framePresenter.present(dolphinCore.HEAPU8.buffer, ptr, w, h)) {
+                            self.postMessage({ type: 'EMU_FRAME_DRAWN', width: w, height: h, frame: currentFrame });
                         }
-                        const frameClamped = new Uint8ClampedArray(dolphinCore.HEAPU8.buffer, ptr, w * h * 4).slice();
-                        const img = new ImageData(frameClamped, w, h);
-                        ctx2d.putImageData(img, 0, 0);
-                        self.postMessage({ type: 'EMU_FRAME_DRAWN', width: w, height: h, frame: currentFrame });
                     } else {
                         const frameBytes = new Uint8Array(dolphinCore.HEAPU8.buffer, ptr, w * h * 4).slice();
                         self.postMessage(
@@ -378,7 +347,4 @@ function pumpEmuLoop() {
     } catch (loopErr) {
         console.warn('[emu_worker] Frame loop warning:', loopErr);
     }
-
-    // Yield to worker event queue via zero-delay MessageChannel dispatch
-    scheduleNextPump();
 }
