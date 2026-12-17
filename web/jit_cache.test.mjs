@@ -102,7 +102,7 @@ test('loadJitCache returns empty Map when idb is null or fails', async () => {
     assert.equal(m2.size, 0);
 });
 
-test('attachJitCache hooks PThread workers, broadcasts new compiles, persists and rehydrates', async () => {
+test('attachJitCache hooks PThread workers, persists without rebroadcasting, respects maxBlocks, and rehydrates', async () => {
     const idb = createMockIndexedDB();
     const w1 = createMockWorker();
     const w2 = createMockWorker();
@@ -120,34 +120,33 @@ test('attachJitCache hooks PThread workers, broadcasts new compiles, persists an
     const mockSelfPosted = [];
     const mockSelf = { postMessage: (msg) => mockSelfPosted.push(msg) };
     const cache = new Map();
-    const handle = attachJitCache(dolphinCore, cache, 'ssbm', { idb, flushDelayMs: 10, workerSelf: mockSelf });
+    const handle = attachJitCache(dolphinCore, cache, 'ssbm', { idb, flushDelayMs: 10, maxBlocks: 2, workerSelf: mockSelf });
 
     assert.equal(dolphinCore._dolphinJitCache, cache);
     assert.equal(w1.posted[0].type, 'dolphin-jit-cache');
     assert.equal(w2.posted[0].type, 'dolphin-jit-cache');
 
-    // Dynamically allocated worker gets hooked too
+    // Dynamically allocated worker gets initial cache too
     dolphinCore.PThread.allocateUnusedWorker();
     assert.equal(w3.posted[0].type, 'dolphin-jit-cache');
 
-    // Worker 1 emits new compiled block -> compiled, cached, broadcast to w2 & w3 (not w1)
+    // Worker 1 emits new compiled block -> persisted to IDB without rebroadcasting or recompiling in emu_worker
     w1.emitMessage({ type: 'dolphin-jit-new-compile', hash: 'blk_a', bytes: MINIMAL_WASM });
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 25));
 
-    assert.ok(cache.get('blk_a') instanceof WebAssembly.Module);
     assert.equal(w1.posted.length, 1, 'sender worker must not receive echo');
-    assert.equal(w2.posted.at(-1).type, 'dolphin-jit-cache-add');
-    assert.equal(w2.posted.at(-1).hash, 'blk_a');
-    assert.equal(w3.posted.at(-1).type, 'dolphin-jit-cache-add');
+    assert.equal(w2.posted.length, 1, 'non-CPU sibling pthreads must not receive dolphin-jit-cache-add storms');
+    assert.equal(w3.posted.length, 1, 'dynamically allocated pthreads must not receive runtime broadcasts');
 
     // Single-core workerSelf.postMessage intercepts dolphin-jit-new-compile without leaking
     mockSelf.postMessage({ type: 'dolphin-jit-new-compile', hash: 'blk_b', bytes: MINIMAL_WASM });
+    // Third block exceeds maxBlocks=2 and must not be queued for persistence
+    mockSelf.postMessage({ type: 'dolphin-jit-new-compile', hash: 'blk_c', bytes: MINIMAL_WASM });
     mockSelf.postMessage({ type: 'EMU_BOOTED', ok: true });
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 25));
 
     assert.equal(mockSelfPosted.length, 1);
     assert.equal(mockSelfPosted[0].type, 'EMU_BOOTED');
-    assert.ok(cache.get('blk_b') instanceof WebAssembly.Module);
 
     await handle.flush();
     assert.equal(handle.getStats().persistedCount, 2);
@@ -158,6 +157,7 @@ test('attachJitCache hooks PThread workers, broadcasts new compiles, persists an
     assert.equal(warmCache.size, 2);
     assert.ok(warmCache.get('blk_a') instanceof WebAssembly.Module);
     assert.ok(warmCache.get('blk_b') instanceof WebAssembly.Module);
+    assert.equal(warmCache.has('blk_c'), false);
 });
 
 test('attachJitCache stops IDB writes cleanly on QuotaExceededError', async () => {
@@ -168,10 +168,10 @@ test('attachJitCache stops IDB writes cleanly on QuotaExceededError', async () =
     const handle = attachJitCache(dolphinCore, cache, 'ssbm', { idb, flushDelayMs: 5, workerSelf: null });
 
     w1.emitMessage({ type: 'dolphin-jit-new-compile', hash: 'blk_q', bytes: MINIMAL_WASM });
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 25));
     await handle.flush();
 
     assert.equal(handle.getStats().idbDisabled, true);
-    assert.ok(cache.get('blk_q') instanceof WebAssembly.Module, 'in-memory cache still works after IDB quota error');
+    assert.equal(handle.getStats().newCompileCount, 1);
     handle.destroy();
 });
