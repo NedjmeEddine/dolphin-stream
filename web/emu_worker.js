@@ -20,7 +20,6 @@ let dolphinCore = null;
 let isRunning = false;
 let lastCoreFrame = -1;
 let lastAudioTime = 0;
-let lastFramePostTime = 0;
 let totalVfsWaitMs = 0;
 let totalCpuTimeMs = 0;
 let totalDiscBytesRead = 0;
@@ -148,6 +147,9 @@ function setupPortB() {
                 // Initialize Dolphin Core
                 dolphinCore = await createDolphinCore({
                     locateFile: (p) => `./cores/dolphin/${p}`,
+                    // Read during Core::Init (inside _BootDisc), overwriting earlier _SetFastSoftwareRaster calls.
+                    // Mode 1 (2x2 blocks) preserves crisp text while keeping the fast XFB encode path.
+                    dolphinFastSoftwareRaster: 1,
                     print: (text) => console.log('[Dolphin]', text),
                     printErr: (text) => console.warn('[Dolphin Err]', text)
                 });
@@ -250,9 +252,10 @@ function setupPortB() {
                 }
                 if (dolphinCore._SetCpuOverclock) dolphinCore._SetCpuOverclock(isGameCube ? 1.0 : 0.75);
                 if (dolphinCore._SetEmulationSpeed) dolphinCore._SetEmulationSpeed(1.0);
-                if (dolphinCore._SetFastSoftwareRaster) dolphinCore._SetFastSoftwareRaster(3);
                 if (dolphinCore._SetXfbFastPaths) dolphinCore._SetXfbFastPaths(3);
                 if (dolphinCore._SetSoftwareTevHotCaseMode) dolphinCore._SetSoftwareTevHotCaseMode(1);
+                // Core defaults s_presentation_scale to 0.5; 1.0 restores native resolution and enables identity XFB decode.
+                if (dolphinCore._SetPresentationScale) dolphinCore._SetPresentationScale(1.0);
 
                 dolphinCore._CoreInit();
 
@@ -262,10 +265,15 @@ function setupPortB() {
 
                 const coreTitle = dolphinCore.UTF8ToString(dolphinCore._GetCoreTitle());
                 const coreStatus = dolphinCore.UTF8ToString(dolphinCore._GetCoreStatus());
+                const videoStats = dolphinCore._GetVideoStats
+                    ? dolphinCore.UTF8ToString(dolphinCore._GetVideoStats())
+                    : '';
+                const fastswMatch = videoStats.match(/fastsw:(\d+)/);
+                const fastSoftwareRaster = fastswMatch ? Number(fastswMatch[1]) : null;
                 const backendLabel = framePresenter
                     ? (framePresenter.mode === 'webgl2' ? 'Dual-Core WebGL2' : 'Dual-Core 2D')
                     : 'Dual-Core Software';
-                console.log(`[emu_worker] Boot result: rc=${bootRc} title="${coreTitle}" status="${coreStatus}" backend="${backendLabel}" jitCache=${jitCacheMap.size}`);
+                console.log(`[emu_worker] Boot result: rc=${bootRc} title="${coreTitle}" status="${coreStatus}" backend="${backendLabel}" fastsw=${fastSoftwareRaster} jitCache=${jitCacheMap.size}`);
 
                 self.postMessage({
                     type: 'EMU_BOOTED',
@@ -273,7 +281,8 @@ function setupPortB() {
                     title: coreTitle,
                     status: coreStatus,
                     discSize,
-                    backend: backendLabel
+                    backend: backendLabel,
+                    fastSoftwareRaster
                 });
 
                 if (bootRc === 1) {
@@ -307,25 +316,21 @@ function pumpEmuLoop() {
         const currentFrame = dolphinCore._GetFrame ? dolphinCore._GetFrame() : 0;
         if (currentFrame !== lastCoreFrame) {
             lastCoreFrame = currentFrame;
-            const now = performance.now();
-            if (now - lastFramePostTime >= 15) {
-                lastFramePostTime = now;
-                const w = dolphinCore._FrameWidth ? dolphinCore._FrameWidth() : 0;
-                const h = dolphinCore._FrameHeight ? dolphinCore._FrameHeight() : 0;
-                const ptr = dolphinCore._FrameBuffer ? dolphinCore._FrameBuffer() : 0;
+            const w = dolphinCore._FrameWidth ? dolphinCore._FrameWidth() : 0;
+            const h = dolphinCore._FrameHeight ? dolphinCore._FrameHeight() : 0;
+            const ptr = dolphinCore._FrameBuffer ? dolphinCore._FrameBuffer() : 0;
 
-                if (w > 0 && h > 0 && ptr) {
-                    if (framePresenter) {
-                        if (framePresenter.present(dolphinCore.HEAPU8.buffer, ptr, w, h)) {
-                            self.postMessage({ type: 'EMU_FRAME_DRAWN', width: w, height: h, frame: currentFrame });
-                        }
-                    } else {
-                        const frameBytes = new Uint8Array(dolphinCore.HEAPU8.buffer, ptr, w * h * 4).slice();
-                        self.postMessage(
-                            { type: 'EMU_FRAME', width: w, height: h, buffer: frameBytes.buffer, frame: currentFrame },
-                            [frameBytes.buffer]
-                        );
+            if (w > 0 && h > 0 && ptr) {
+                if (framePresenter) {
+                    if (framePresenter.present(dolphinCore.HEAPU8.buffer, ptr, w, h)) {
+                        self.postMessage({ type: 'EMU_FRAME_DRAWN', width: w, height: h, frame: currentFrame });
                     }
+                } else {
+                    const frameBytes = new Uint8Array(dolphinCore.HEAPU8.buffer, ptr, w * h * 4).slice();
+                    self.postMessage(
+                        { type: 'EMU_FRAME', width: w, height: h, buffer: frameBytes.buffer, frame: currentFrame },
+                        [frameBytes.buffer]
+                    );
                 }
             }
         }

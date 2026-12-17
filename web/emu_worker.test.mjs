@@ -34,8 +34,13 @@ test('6.0: Dolphin WebAssembly Emulation Core & Out-of-Core Stream Execution', a
                 wA.onmessage = (e) => {
                     if (e.data.type === 'EMU_BOOTED') {
                         booted = e.data;
-                    } else if (e.data.type === 'EMU_FRAME' && !frame) {
-                        frame = { width: e.data.width, height: e.data.height, bytes: e.data.buffer.byteLength };
+                    } else if (e.data.type === 'EMU_FRAME' && !frame && e.data.frame > 0) {
+                        frame = {
+                            frame: e.data.frame,
+                            width: e.data.width,
+                            height: e.data.height,
+                            bytes: e.data.buffer.byteLength
+                        };
                         wA.postMessage({ type: 'STOP' });
                     } else if (e.data.type === 'STOPPED') {
                         wA.terminate();
@@ -53,8 +58,9 @@ test('6.0: Dolphin WebAssembly Emulation Core & Out-of-Core Stream Execution', a
 
         assert.equal(result.timeout, undefined, 'Worker must not timeout');
         assert.ok(result.booted?.ok, 'Dolphin core must report successful boot');
-        assert.ok(result.frame?.width > 0 && result.frame?.height > 0, 'Frame dimensions must be positive');
-        assert.ok(result.frame?.bytes > 0, 'Frame buffer must contain pixel bytes');
+        assert.equal(result.booted?.fastSoftwareRaster, 1, 'Core::Init must keep fast software raster mode 1 (2x2 crisp)');
+        assert.ok(result.frame?.width >= 600 && result.frame?.height >= 440, `Expected native XFB frame (>=600x440), got ${result.frame?.width}x${result.frame?.height}`);
+        assert.equal(result.frame?.bytes, result.frame.width * result.frame.height * 4, 'Frame buffer byte size must match RGBA dimensions');
         assert.equal(result.stopped, true, 'Emulator must stop cleanly');
     } finally {
         await browser.close();
