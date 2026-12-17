@@ -79,10 +79,7 @@ self.onmessage = async (e) => {
             framePresenter.destroy();
             framePresenter = null;
         }
-        if (dolphinCore) {
-            try { dolphinCore._StopCore(); } catch (_) {}
-            try { dolphinCore.PThread?.terminateAllThreads?.(); } catch (_) {}
-        }
+        if (dolphinCore) dolphinCore._StopCore();
         self.postMessage({ type: 'STOPPED' });
         return;
     }
@@ -339,20 +336,15 @@ function pumpEmuLoop() {
         }
 
         const now = performance.now();
-        if (lastAudioTime === 0) {
+        if (now - lastAudioTime >= 30) {
             lastAudioTime = now;
-        } else if (now - lastAudioTime >= 20) {
-            const elapsedMs = Math.min(now - lastAudioTime, 80);
-            lastAudioTime = now;
-            const sampleRate = dolphinCore._AudioSampleRate ? (dolphinCore._AudioSampleRate() || 48000) : 48000;
-            const audioCap = dolphinCore._AudioBufferFrames ? dolphinCore._AudioBufferFrames() : 2048;
-            const targetFrames = Math.min(audioCap, Math.max(256, Math.round((elapsedMs * sampleRate) / 1000)));
-            const mixed = dolphinCore._MixAudio(targetFrames);
+            const audioCap = dolphinCore._AudioBufferFrames();
+            const mixed = dolphinCore._MixAudio(Math.min(audioCap, 2048));
             if (mixed > 0) {
                 const aPtr = dolphinCore._AudioBuffer();
                 const pcm = new Int16Array(dolphinCore.HEAPU8.buffer, aPtr, mixed * 2).slice();
                 self.postMessage(
-                    { type: 'EMU_AUDIO', pcm: pcm.buffer, frames: mixed, rate: sampleRate },
+                    { type: 'EMU_AUDIO', pcm: pcm.buffer, frames: mixed, rate: dolphinCore._AudioSampleRate() },
                     [pcm.buffer]
                 );
             }

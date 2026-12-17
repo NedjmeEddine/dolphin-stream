@@ -1336,21 +1336,6 @@
             ctx.fillText('Booting CPU & unpacking disc assets...', w / 2, h / 2 + 104);
         }
 
-        function stopWorkerA(w) {
-            if (!w) return;
-            let done = false;
-            const finish = () => {
-                if (done) return;
-                done = true;
-                try { w.terminate(); } catch (_) {}
-            };
-            w.onmessage = (ev) => {
-                if (ev.data?.type === 'STOPPED') finish();
-            };
-            try { w.postMessage({ type: 'STOP' }); } catch (_) { finish(); }
-            setTimeout(finish, 150);
-        }
-
         function launchGame(gameId, gameTitle, platform = 'gamecube') {
             console.log(`Launching game: ${gameTitle} (${gameId}, ${platform})...`);
             const emuGameLabel = document.getElementById('emu-game-label');
@@ -1365,7 +1350,7 @@
             renderGameSplash(gameTitle, gameId, platform);
 
             // Terminate previous session workers and cancel input loops if switching games
-            if (workerA) { stopWorkerA(workerA); workerA = null; }
+            if (workerA) { workerA.terminate(); workerA = null; }
             if (workerB) { workerB.terminate(); workerB = null; }
             if (pcmAudioCtx) { pcmAudioCtx.close().catch(() => {}); pcmAudioCtx = null; }
             nextPcmTime = 0;
@@ -1404,9 +1389,9 @@
                     try { s.disconnect(); } catch (_) {}
                 };
                 const now = pcmAudioCtx.currentTime;
-                // Only resync on actual underrun or >160ms drift; keep a 40ms cushion (2x the 20ms drain interval)
-                if (nextPcmTime < now || nextPcmTime > now + 0.16) {
-                    nextPcmTime = now + 0.04;
+                // Clamp audio scheduling to a tight 25-120ms window to prevent drift or stutter
+                if (nextPcmTime < now || nextPcmTime > now + 0.12) {
+                    nextPcmTime = now + 0.025;
                 }
                 s.start(nextPcmTime);
                 nextPcmTime += buf.duration;
@@ -1573,7 +1558,7 @@
             soundEngine.playCancel();
             pressedCodes.clear();
             lastSentInput = '';
-            if (workerA) { stopWorkerA(workerA); workerA = null; }
+            if (workerA) { workerA.terminate(); workerA = null; }
             const oldWorkerB = workerB;
             workerB = null;
             if (oldWorkerB) {

@@ -63,7 +63,7 @@ function writeBatchToDb(db, records) {
 /**
  * Load and pre-compile cached PowerPC WASM-JIT blocks for a game from IndexedDB.
  */
-export async function loadJitCache(gameId, { maxBlocks = 3000, idb = globalThis.indexedDB } = {}) {
+export async function loadJitCache(gameId, { maxBlocks = 8000, idb = globalThis.indexedDB } = {}) {
     const cache = new Map();
     if (!gameId || !idb) return cache;
 
@@ -95,19 +95,19 @@ export async function loadJitCache(gameId, { maxBlocks = 3000, idb = globalThis.
 
 /**
  * Wire Dolphin's _dolphinJitCache across PThread workers and single-core mode,
- * batch-persisting newly compiled blocks to IndexedDB without duplicating
- * WebAssembly.Module compilation or flooding non-CPU pthreads.
+ * broadcasting newly compiled modules and batch-persisting them to IndexedDB.
  */
 export function attachJitCache(
     dolphinCore,
     cacheMap,
     gameId,
-    { idb = globalThis.indexedDB, flushDelayMs = 2000, maxBlocks = 3000, workerSelf = globalThis } = {}
+    { idb = globalThis.indexedDB, flushDelayMs = 500, workerSelf = globalThis } = {}
 ) {
     const cache = cacheMap instanceof Map ? cacheMap : new Map();
     dolphinCore._dolphinJitCache = cache;
 
     const hooked = new WeakSet();
+    const liveWorkers = new Set();
     const knownHashes = new Set(cache.keys());
     const pendingWrites = new Map();
     let flushTimer = null;
@@ -170,7 +170,7 @@ export function attachJitCache(
     }
 
     function persistBlock(hash, bytes) {
-        if (idbDisabled || knownHashes.has(hash) || knownHashes.size >= maxBlocks) return;
+        if (idbDisabled || knownHashes.has(hash)) return;
         knownHashes.add(hash);
         const copy = bytes instanceof Uint8Array ? new Uint8Array(bytes) : new Uint8Array(bytes);
         pendingWrites.set(hash, {
@@ -182,18 +182,36 @@ export function attachJitCache(
         scheduleFlush();
     }
 
-    function handleNewCompile(hash, bytes) {
+    function broadcastAdd(hash, mod, sourceWorker) {
+        for (const w of liveWorkers) {
+            if (w === sourceWorker) continue;
+            try {
+                w.postMessage({ type: 'dolphin-jit-cache-add', hash, module: mod });
+            } catch (_) {
+                // Worker may have terminated
+            }
+        }
+    }
+
+    function handleNewCompile(hash, bytes, sourceWorker) {
         if (destroyed || !hash || !bytes || !bytes.byteLength) return;
         newCompileCount++;
-        // The compiling PowerPC CPU thread already inserted the WebAssembly.Module into its own
-        // Module._dolphinJitCache; only persist raw bytes to IndexedDB for future sessions so we
-        // avoid redundant WebAssembly.compile() and 15x postMessage module clones across pthreads.
         persistBlock(hash, bytes);
+        if (cache.has(hash)) return;
+
+        WebAssembly.compile(bytes).then((mod) => {
+            if (destroyed) return;
+            if (!cache.has(hash)) {
+                cache.set(hash, mod);
+            }
+            broadcastAdd(hash, mod, sourceWorker);
+        }).catch(() => {});
     }
 
     function hookWorker(w) {
         if (!w || hooked.has(w)) return;
         hooked.add(w);
+        liveWorkers.add(w);
         try {
             w.postMessage({ type: 'dolphin-jit-cache', cache });
         } catch (_) {}
@@ -201,7 +219,7 @@ export function attachJitCache(
             w.addEventListener('message', (ev) => {
                 const d = ev?.data;
                 if (d && d.type === 'dolphin-jit-new-compile') {
-                    handleNewCompile(d.hash, d.bytes);
+                    handleNewCompile(d.hash, d.bytes, w);
                 }
             });
         }
@@ -230,7 +248,7 @@ export function attachJitCache(
         origPostMessage = workerSelf.postMessage;
         workerSelf.postMessage = function (msg, transfer) {
             if (msg && msg.type === 'dolphin-jit-new-compile') {
-                handleNewCompile(msg.hash, msg.bytes);
+                handleNewCompile(msg.hash, msg.bytes, null);
                 return;
             }
             return origPostMessage.call(this, msg, transfer);
@@ -263,6 +281,7 @@ export function attachJitCache(
                     }
                 }
             });
+            liveWorkers.clear();
         },
         getStats() {
             return {
