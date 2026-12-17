@@ -1389,9 +1389,9 @@
                     try { s.disconnect(); } catch (_) {}
                 };
                 const now = pcmAudioCtx.currentTime;
-                // Maintain a 60-220ms jitter cushion (> 15ms worker drain interval) so startup JIT stalls don't underrun
-                if (nextPcmTime < now + 0.005 || nextPcmTime > now + 0.22) {
-                    nextPcmTime = now + 0.06;
+                // Only resync on actual underrun or >160ms drift; keep a 40ms cushion (2x the 20ms drain interval)
+                if (nextPcmTime < now || nextPcmTime > now + 0.16) {
+                    nextPcmTime = now + 0.04;
                 }
                 s.start(nextPcmTime);
                 nextPcmTime += buf.duration;

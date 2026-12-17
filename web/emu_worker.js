@@ -336,15 +336,20 @@ function pumpEmuLoop() {
         }
 
         const now = performance.now();
-        if (now - lastAudioTime >= 15) {
+        if (lastAudioTime === 0) {
             lastAudioTime = now;
-            const audioCap = dolphinCore._AudioBufferFrames();
-            const mixed = dolphinCore._MixAudio(Math.min(audioCap, 2048));
+        } else if (now - lastAudioTime >= 20) {
+            const elapsedMs = Math.min(now - lastAudioTime, 80);
+            lastAudioTime = now;
+            const sampleRate = dolphinCore._AudioSampleRate ? (dolphinCore._AudioSampleRate() || 48000) : 48000;
+            const audioCap = dolphinCore._AudioBufferFrames ? dolphinCore._AudioBufferFrames() : 2048;
+            const targetFrames = Math.min(audioCap, Math.max(256, Math.round((elapsedMs * sampleRate) / 1000)));
+            const mixed = dolphinCore._MixAudio(targetFrames);
             if (mixed > 0) {
                 const aPtr = dolphinCore._AudioBuffer();
                 const pcm = new Int16Array(dolphinCore.HEAPU8.buffer, aPtr, mixed * 2).slice();
                 self.postMessage(
-                    { type: 'EMU_AUDIO', pcm: pcm.buffer, frames: mixed, rate: dolphinCore._AudioSampleRate() },
+                    { type: 'EMU_AUDIO', pcm: pcm.buffer, frames: mixed, rate: sampleRate },
                     [pcm.buffer]
                 );
             }
