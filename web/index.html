@@ -1389,9 +1389,9 @@
                     try { s.disconnect(); } catch (_) {}
                 };
                 const now = pcmAudioCtx.currentTime;
-                // Clamp audio scheduling to a tight 25-120ms window to prevent drift or stutter
-                if (nextPcmTime < now || nextPcmTime > now + 0.12) {
-                    nextPcmTime = now + 0.025;
+                // Maintain a 60-220ms jitter cushion (> 15ms worker drain interval) so startup JIT stalls don't underrun
+                if (nextPcmTime < now + 0.005 || nextPcmTime > now + 0.22) {
+                    nextPcmTime = now + 0.06;
                 }
                 s.start(nextPcmTime);
                 nextPcmTime += buf.duration;

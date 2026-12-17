@@ -336,7 +336,7 @@ function pumpEmuLoop() {
         }
 
         const now = performance.now();
-        if (now - lastAudioTime >= 30) {
+        if (now - lastAudioTime >= 15) {
             lastAudioTime = now;
             const audioCap = dolphinCore._AudioBufferFrames();
             const mixed = dolphinCore._MixAudio(Math.min(audioCap, 2048));
