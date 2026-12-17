@@ -79,7 +79,10 @@ self.onmessage = async (e) => {
             framePresenter.destroy();
             framePresenter = null;
         }
-        if (dolphinCore) dolphinCore._StopCore();
+        if (dolphinCore) {
+            try { dolphinCore._StopCore(); } catch (_) {}
+            try { dolphinCore.PThread?.terminateAllThreads?.(); } catch (_) {}
+        }
         self.postMessage({ type: 'STOPPED' });
         return;
     }

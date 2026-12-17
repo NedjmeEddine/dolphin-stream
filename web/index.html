@@ -1336,6 +1336,21 @@
             ctx.fillText('Booting CPU & unpacking disc assets...', w / 2, h / 2 + 104);
         }
 
+        function stopWorkerA(w) {
+            if (!w) return;
+            let done = false;
+            const finish = () => {
+                if (done) return;
+                done = true;
+                try { w.terminate(); } catch (_) {}
+            };
+            w.onmessage = (ev) => {
+                if (ev.data?.type === 'STOPPED') finish();
+            };
+            try { w.postMessage({ type: 'STOP' }); } catch (_) { finish(); }
+            setTimeout(finish, 150);
+        }
+
         function launchGame(gameId, gameTitle, platform = 'gamecube') {
             console.log(`Launching game: ${gameTitle} (${gameId}, ${platform})...`);
             const emuGameLabel = document.getElementById('emu-game-label');
@@ -1350,7 +1365,7 @@
             renderGameSplash(gameTitle, gameId, platform);
 
             // Terminate previous session workers and cancel input loops if switching games
-            if (workerA) { workerA.terminate(); workerA = null; }
+            if (workerA) { stopWorkerA(workerA); workerA = null; }
             if (workerB) { workerB.terminate(); workerB = null; }
             if (pcmAudioCtx) { pcmAudioCtx.close().catch(() => {}); pcmAudioCtx = null; }
             nextPcmTime = 0;
@@ -1558,7 +1573,7 @@
             soundEngine.playCancel();
             pressedCodes.clear();
             lastSentInput = '';
-            if (workerA) { workerA.terminate(); workerA = null; }
+            if (workerA) { stopWorkerA(workerA); workerA = null; }
             const oldWorkerB = workerB;
             workerB = null;
             if (oldWorkerB) {

@@ -63,7 +63,7 @@ function writeBatchToDb(db, records) {
 /**
  * Load and pre-compile cached PowerPC WASM-JIT blocks for a game from IndexedDB.
  */
-export async function loadJitCache(gameId, { maxBlocks = 8000, idb = globalThis.indexedDB } = {}) {
+export async function loadJitCache(gameId, { maxBlocks = 3000, idb = globalThis.indexedDB } = {}) {
     const cache = new Map();
     if (!gameId || !idb) return cache;
 
@@ -102,7 +102,7 @@ export function attachJitCache(
     dolphinCore,
     cacheMap,
     gameId,
-    { idb = globalThis.indexedDB, flushDelayMs = 2000, maxBlocks = 8000, workerSelf = globalThis } = {}
+    { idb = globalThis.indexedDB, flushDelayMs = 2000, maxBlocks = 3000, workerSelf = globalThis } = {}
 ) {
     const cache = cacheMap instanceof Map ? cacheMap : new Map();
     dolphinCore._dolphinJitCache = cache;
